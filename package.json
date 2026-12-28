@@ -1,0 +1,14 @@
+{
+  "name": "napture-extension-shop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Napture Extension Shop (shop.napture.xyz): a plain dependency-free Node server for the extension shop and its admin panel.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}

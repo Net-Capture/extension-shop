@@ -1,0 +1,41 @@
+services:
+  extension-shop:
+    build: .
+    image: napture-extension-shop:latest
+    container_name: napture-extension-shop
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8791
+      DATA_DIR: /data
+      # Values come from ExtensionShop/.env (Compose reads it automatically).
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      SITE_URL: ${SITE_URL:-}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      SESSION_TTL_MS: ${SESSION_TTL_MS:-43200000}
+      ADMIN_MAX_FAILURES: ${ADMIN_MAX_FAILURES:-5}
+      ADMIN_LOCKOUT_MS: ${ADMIN_LOCKOUT_MS:-900000}
+      LOGIN_RATE_MAX: ${LOGIN_RATE_MAX:-20}
+      LOGIN_RATE_WINDOW_MS: ${LOGIN_RATE_WINDOW_MS:-900000}
+      PUBLISH_RATE_MAX: ${PUBLISH_RATE_MAX:-5}
+      PUBLISH_RATE_WINDOW_MS: ${PUBLISH_RATE_WINDOW_MS:-3600000}
+    volumes:
+      # JSON store (shop.json) and the uploaded zips and screenshots.
+      - extension-shop-data:/data
+    ports:
+      # Publish on the iMac loopback only. cloudflared connects to localhost:8791.
+      - "127.0.0.1:${HOST_PORT:-8791}:8791"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+
+volumes:
+  extension-shop-data:
