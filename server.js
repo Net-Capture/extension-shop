@@ -416,6 +416,11 @@ function createExtensionShopServer(options = {}) {
     return store.data.submissions.filter((sub) => sub.status === 'pending').length;
   }
 
+  async function notifyNewSubmission(submission, developer) {
+    if (!submission) return;
+    await emailService.sendReviewNotification({ submission, developer });
+  }
+
   function sessionCookie(id) {
     return serializeSessionCookie(id, config.sessionTtlMs / 1000);
   }
@@ -929,6 +934,8 @@ function createExtensionShopServer(options = {}) {
       redirect(res, `/developer/extensions/${submission.id}`);
       return;
     }
+
+    await notifyNewSubmission(submission, developer);
 
     if (mode === 'publish') {
       sendHtml(res, 200, pages.renderPublishSuccess({ email: validation.values.email, config, developer: true }), method);
@@ -3057,6 +3064,9 @@ function createExtensionShopServer(options = {}) {
     });
     for (const shot of shots.removed) removeUploadIfUnused(shot.file);
     touchDeveloper(ctx.developer);
+    if (nextStatus === 'pending' && nextStatus !== oldStatus) {
+      await notifyNewSubmission(sub, ctx.developer);
+    }
     let message = 'Saved.';
     if (nextStatus === 'pending') message = 'Saved. This extension is waiting for admin review.';
     else if (oldStatus === 'draft') message = 'Draft saved. Only you can see it until you submit it for review.';
@@ -3137,8 +3147,9 @@ function createExtensionShopServer(options = {}) {
       return;
     }
 
+    let versionSubmission;
     try {
-      store.addSubmission({
+      versionSubmission = store.addSubmission({
         kind: 'version',
         developerId: ctx.developer.id,
         extensionId: ext.id,
@@ -3161,6 +3172,7 @@ function createExtensionShopServer(options = {}) {
       throw error;
     }
     touchDeveloper(ctx.developer);
+    await notifyNewSubmission(versionSubmission, ctx.developer);
     setDevFlash(req, 'success', `Version ${newVersion} was sent to the admin review queue.`);
     redirect(res, `/developer/extensions/${ext.id}`);
   }

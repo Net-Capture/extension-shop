@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const {
   makeExtensionZip,
+  manifest,
   pngBuffer,
   webpBuffer,
   createClient,
@@ -113,9 +114,9 @@ test('download milestones email the owner once at 10 and 100, never twice, and r
     const anon = createClient(ctx.port);
     const download = () => anon.req({ path: '/api/extensions/tab-notes/zip' });
 
-    // Approval itself sends one email; remove it so this test covers milestones only.
-    assert.equal(ctx.store.data.email.queue.length, 1);
-    assert.equal(ctx.store.data.email.queue[0].type, 'submission_approved');
+    // Publishing and approval send two emails; remove them so this test covers milestones only.
+    assert.deepEqual(ctx.store.data.email.queue.map((item) => item.type), ['new_submission', 'submission_approved']);
+    assert.equal(ctx.store.data.email.queue[0].to, 'nebuff@proton.me');
     ctx.store.data.email.queue.length = 0;
 
     for (let i = 0; i < 9; i++) assert.equal((await download()).status, 200);
@@ -248,34 +249,85 @@ test('approved and rejected submissions email the subscribed developer', async (
     });
     assert.equal(reject.status, 303);
     const queue = ctx.store.data.email.queue;
-    assert.equal(queue.length, 1);
-    assert.equal(queue[0].type, 'submission_rejected');
-    assert.equal(queue[0].to, 'review@example.com');
-    assert.ok(queue[0].subject.includes('First Tool'));
-    assert.ok(queue[0].subject.includes('not accepted'));
-    assert.ok(queue[0].html.includes('Fix &lt;b&gt;the&lt;/b&gt; manifest.'));
-    assert.ok(queue[0].text.includes('Admin note: Fix <b>the</b> manifest.'));
-    assert.ok(queue[0].html.includes('/developer/unsubscribe?token='));
+    const developerQueue = () => queue.filter((item) => item.to === 'review@example.com');
+    assert.equal(queue.length, 2);
+    assert.equal(queue[0].type, 'new_submission');
+    assert.equal(queue[0].to, 'nebuff@proton.me');
+    assert.equal(queue[1].type, 'submission_rejected');
+    assert.equal(queue[1].to, 'review@example.com');
+    assert.ok(queue[1].subject.includes('First Tool'));
+    assert.ok(queue[1].subject.includes('not accepted'));
+    assert.ok(queue[1].html.includes('Fix &lt;b&gt;the&lt;/b&gt; manifest.'));
+    assert.ok(queue[1].text.includes('Admin note: Fix <b>the</b> manifest.'));
+    assert.ok(queue[1].html.includes('/developer/unsubscribe?token='));
 
     // An approved extension sends a live email with a link to its public page.
     await postMultipart(dev, '/publish', await withPublishCsrf(dev, validPublish({ fields: { name: 'Second Tool' } })));
     const secondSub = ctx.store.data.submissions[1];
     const approve = await approveSubmission(admin, adminCsrf, secondSub.id);
     assert.equal(approve.status, 303);
-    assert.equal(queue.length, 2);
-    assert.equal(queue[1].type, 'submission_approved');
-    assert.equal(queue[1].to, 'review@example.com');
-    assert.equal(queue[1].subject, 'Your extension Second Tool is live');
-    const approvedLinks = linkUrlsFrom(queue[1].html);
+    assert.equal(queue.length, 4);
+    assert.equal(queue[2].type, 'new_submission');
+    assert.equal(queue[3].type, 'submission_approved');
+    assert.equal(queue[3].to, 'review@example.com');
+    assert.equal(queue[3].subject, 'Your extension Second Tool is live');
+    const approvedLinks = linkUrlsFrom(queue[3].html);
     assert.ok(approvedLinks.some((url) => url.href === 'https://shop.napture.xyz/extensions/second-tool'));
-    assert.ok(queue[1].html.includes('/developer/unsubscribe?token='));
+    assert.ok(queue[3].html.includes('/developer/unsubscribe?token='));
 
     // An unsubscribed developer gets no review email.
     devAccount.emailSubscribed = false;
     await postMultipart(dev, '/publish', await withPublishCsrf(dev, validPublish({ fields: { name: 'Third Tool' } })));
     const thirdSub = ctx.store.data.submissions[2];
     await postForm(admin, `/admin/submissions/${thirdSub.id}/reject`, { _csrf: adminCsrf, note: 'No.' });
-    assert.equal(queue.length, 2);
+    assert.equal(developerQueue().length, 2);
+    assert.equal(queue.filter((item) => item.type === 'new_submission').length, 3);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('new submissions for review are emailed to nebuff@proton.me', async () => {
+  const ctx = await startServer();
+  const { client: admin, csrf: adminCsrf } = await bootAdmin(ctx);
+  try {
+    const dev = createClient(ctx.port);
+    await signupDeveloper(dev, { developer: { username: 'notice_dev' }, email: 'notice@example.com' });
+
+    // A draft does not notify.
+    const draft = await postMultipart(dev, '/publish', await withPublishCsrf(dev, validPublish({ fields: { intent: 'draft' } })));
+    assert.equal(draft.status, 303);
+    assert.equal(ctx.store.data.email.queue.length, 0);
+
+    // A new submission notifies the review address, not the developer.
+    const submit = await publishAsDev(dev);
+    assert.equal(submit.status, 200);
+    const sub = ctx.store.data.submissions[ctx.store.data.submissions.length - 1];
+    const queue = ctx.store.data.email.queue;
+    assert.equal(queue.length, 1);
+    assert.equal(queue[0].type, 'new_submission');
+    assert.equal(queue[0].to, 'nebuff@proton.me');
+    assert.equal(queue[0].subject, 'New extension Tab Notes is waiting for review');
+    assert.ok(queue[0].html.includes('notice_dev'));
+    assert.ok(queue[0].html.includes(`/admin/submissions/${sub.id}`));
+    assert.ok(queue[0].text.includes(`/admin/submissions/${sub.id}`));
+    assert.ok(!queue[0].html.includes('/developer/unsubscribe'));
+
+    // A version update notifies the review address too.
+    await approveSubmission(admin, adminCsrf, sub.id);
+    const ext = ctx.store.data.extensions[ctx.store.data.extensions.length - 1];
+    const detail = await dev.req({ path: `/developer/extensions/${ext.id}` });
+    const devCsrf = extractCsrf(detail.text);
+    const version = await postMultipart(dev, `/developer/extensions/${ext.id}/version`, {
+      fields: { _csrf: devCsrf, version: '1.3.0', rights: 'yes' },
+      files: [{ field: 'zip', filename: 'update.zip', data: makeExtensionZip({ manifest: manifest({ version: '1.3.0' }) }), contentType: 'application/zip' }]
+    });
+    assert.equal(version.status, 303);
+    const notice = queue[queue.length - 1];
+    assert.equal(notice.type, 'new_submission');
+    assert.equal(notice.to, 'nebuff@proton.me');
+    assert.equal(notice.subject, 'New version 1.3.0 of Tab Notes is waiting for review');
+    assert.ok(notice.html.includes('notice_dev'));
   } finally {
     await ctx.close();
   }
@@ -352,14 +404,16 @@ test('with RESEND_API_KEY emails go through Resend and failures are recorded', a
   const { client: admin, csrf: adminCsrf } = await bootAdmin(ctx);
   try {
     const { devAccount } = await setupPublished(ctx, admin, adminCsrf, { username: 'resend_dev', email: 'resend@example.com' });
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].body.subject, 'Your extension Tab Notes is live');
-    assert.equal(ctx.store.data.email.sent.length, 1);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0].body.to, ['nebuff@proton.me']);
+    assert.equal(calls[0].body.subject, 'New extension Tab Notes is waiting for review');
+    assert.equal(calls[1].body.subject, 'Your extension Tab Notes is live');
+    assert.equal(ctx.store.data.email.sent.length, 2);
 
     const verify = await postForm(admin, `/admin/developers/${devAccount.id}/verify`, { _csrf: adminCsrf });
     assert.equal(verify.status, 303);
-    assert.equal(calls.length, 2);
-    const call = calls[1];
+    assert.equal(calls.length, 3);
+    const call = calls[2];
     assert.equal(call.url, 'https://api.resend.com/emails');
     assert.equal(call.options.method, 'POST');
     assert.equal(call.options.headers.Authorization, 'Bearer re_test_key');
@@ -370,8 +424,8 @@ test('with RESEND_API_KEY emails go through Resend and failures are recorded', a
     assert.ok(call.body.html.includes('https://shop.example.test/developer/unsubscribe?token='));
     assert.ok(call.body.text.includes('New versions you upload go live right away'));
     assert.equal(ctx.store.data.email.queue.length, 0);
-    assert.equal(ctx.store.data.email.sent.length, 2);
-    const sentRecord = ctx.store.data.email.sent[1];
+    assert.equal(ctx.store.data.email.sent.length, 3);
+    const sentRecord = ctx.store.data.email.sent[2];
     assert.equal(sentRecord.status, 'sent');
     assert.equal(sentRecord.providerId, 're_mock_123');
 
@@ -385,9 +439,9 @@ test('with RESEND_API_KEY emails go through Resend and failures are recorded', a
     await postForm(admin, `/admin/developers/${devAccount.id}/verify`, { _csrf: adminCsrf });
     const verifyAgain = await postForm(admin, `/admin/developers/${devAccount.id}/verify`, { _csrf: adminCsrf });
     assert.equal(verifyAgain.status, 303);
-    assert.equal(calls.length, 3);
-    assert.equal(ctx.store.data.email.sent.length, 3);
-    const failed = ctx.store.data.email.sent[2];
+    assert.equal(calls.length, 4);
+    assert.equal(ctx.store.data.email.sent.length, 4);
+    const failed = ctx.store.data.email.sent[3];
     assert.equal(failed.status, 'failed');
     assert.ok(failed.error.includes('Domain not verified'));
     assert.equal(ctx.store.data.email.queue.length, 0);
