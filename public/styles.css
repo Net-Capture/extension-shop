@@ -1850,14 +1850,41 @@ a.nb-chip:hover {
   background-color: var(--nb-bg-panel-solid, #14151e);
 }
 
-.privacy-list {
+.privacy-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nb-space-4);
+}
+
+.privacy-section + .privacy-section {
+  margin-top: var(--nb-space-8);
+  padding-top: var(--nb-space-8);
+  border-top: 1px solid var(--nb-border-subtle);
+}
+
+.privacy-section .section-title {
+  font-size: var(--nb-text-lg);
+}
+
+.privacy-section p {
   margin: 0;
-  padding-left: 1.25rem;
-  display: grid;
-  gap: var(--nb-space-5);
   color: var(--nb-text-secondary);
   font-size: var(--nb-text-md);
   line-height: var(--nb-leading-relaxed);
+}
+
+.privacy-section ul {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: var(--nb-space-4);
+  color: var(--nb-text-secondary);
+  font-size: var(--nb-text-md);
+  line-height: var(--nb-leading-relaxed);
+}
+
+.privacy-section a {
+  color: var(--nb-accent);
 }
 
 .policy-dialog {
